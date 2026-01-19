@@ -1,0 +1,9 @@
+services:
+  wol-server:
+    image: ghcr.io/darek/wakey-wakey:latest
+    container_name: wakey_wakey
+    network_mode: host
+    pull_policy: always
+    environment:
+      - WAKEY_OFFICE_MAC=00:11:22:33:44:55
+    restart: unless-stopped
