@@ -1,9 +1,18 @@
 import socket
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import logging
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 import os, re
 
-BROADCAST_IP="255.255.255.255"
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
+
+BROADCAST_IP = os.environ.get("WAKEY_BROADCAST_IP", "255.255.255.255")
 
 def extract_devices_from_env():
     devices = {}
@@ -14,17 +23,17 @@ def extract_devices_from_env():
     return devices
 
 def wake_on_lan(mac_address):
-    formatted_mac = mac_address.replace(":", "").replace("-", "")
-    
-    if len(formatted_mac) != 12:
-        raise ValueError("Invalid MAC address format.")
+    # Strict validation: 12 hex digits, potentially separated by : or -
+    clean_mac = re.sub(r'[:\-]', '', mac_address)
+    if not re.match(r'^[0-9a-fA-F]{12}$', clean_mac):
+        raise ValueError(f"Invalid MAC address format: {mac_address}")
 
-    data = bytes.fromhex("FF" * 6 + formatted_mac * 16)
+    data = bytes.fromhex("FF" * 6 + clean_mac * 16)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         sock.sendto(data, (BROADCAST_IP, 9))
 
-    print(f"Magic Packet sent to {mac_address}")
+    logger.info(f"Magic Packet sent to {mac_address}")
 
 class RoutedRequestHandler(BaseHTTPRequestHandler):
     devices = {}
@@ -35,9 +44,15 @@ class RoutedRequestHandler(BaseHTTPRequestHandler):
         
         if path == "/_ready":
             self.send_response(200)
-            self.send_header('Content-type', 'text/html')
+            self.send_header('Content-type', 'text/plain')
             self.end_headers()
             self.wfile.write("OK".encode('utf-8'))
+        elif path == "/wol":
+            self.send_response(200)
+            self.send_header('Content-type', 'application/json')
+            self.end_headers()
+            device_list = list(self.devices.keys())
+            self.wfile.write(json.dumps(device_list).encode('utf-8'))
         else:
             self.send_error(404, "Endpoint not found")
 
@@ -51,11 +66,15 @@ class RoutedRequestHandler(BaseHTTPRequestHandler):
         if path_match:
             machine = path_match.group(1)            
             if machine in self.devices:
-                wake_on_lan(self.devices[machine])
-                self.send_response(200)
-                self.send_header('Content-type', 'text/html')
-                self.end_headers()
-                self.wfile.write("OK".encode('utf-8'))
+                try:
+                    wake_on_lan(self.devices[machine])
+                    self.send_response(200)
+                    self.send_header('Content-type', 'text/plain')
+                    self.end_headers()
+                    self.wfile.write("OK".encode('utf-8'))
+                except ValueError as e:
+                    logger.error(f"Error sending WOL to {machine}: {e}")
+                    self.send_error(400, str(e))
             else:
                 self.send_error(404, "Machine not configured")            
         else:
@@ -64,8 +83,8 @@ class RoutedRequestHandler(BaseHTTPRequestHandler):
 def run(port=8069):
     server_address = ('', port)
     RoutedRequestHandler.devices = extract_devices_from_env()
-    httpd = HTTPServer(server_address, RoutedRequestHandler)
-    print(f"Server running on port {port}...")
+    httpd = ThreadingHTTPServer(server_address, RoutedRequestHandler)
+    logger.info(f"Server running on port {port}...")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
