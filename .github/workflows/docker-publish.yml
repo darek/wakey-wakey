@@ -82,6 +82,18 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # Tag the pushed image by digest as :latest and push it (skip on PRs)
+      - name: Tag pushed image with 'latest' and push
+        if: github.event_name != 'pull_request'
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          DIGEST: ${{ steps.build-and-push.outputs.digest }}
+        run: |
+          # Pull the just-built image by digest, tag it as :latest and push
+          docker pull $IMAGE@${DIGEST}
+          docker tag $IMAGE@${DIGEST} $IMAGE:latest
+          docker push $IMAGE:latest
+
       # Sign the resulting Docker image digest except on PRs.
       # This will only write to the public Rekor transparency log when the Docker
       # repository is public to avoid leaking data.  If you would like to publish
@@ -91,7 +103,7 @@ jobs:
         if: ${{ github.event_name != 'pull_request' }}
         env:
           # https://docs.github.com/en/actions/security-guides/security-hardening-for-github-actions#using-an-intermediate-environment-variable
-          TAGS: ${{ steps.meta.outputs.tags }}
+          TAGS: ${{ steps.meta.outputs.tags }},${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
           DIGEST: ${{ steps.build-and-push.outputs.digest }}
         # This step uses the identity token to provision an ephemeral certificate
         # against the sigstore community Fulcio instance.
